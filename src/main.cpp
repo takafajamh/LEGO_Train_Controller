@@ -22,7 +22,7 @@ const int SMOOTH_START_SPEED = 30;
 constexpr size_t trainAmount = 1; // max 3
 constexpr char* MacAddresses[3] = {"9c:9a:c0:4a:8b:b9", "9c:9a:c0:33:9f:eb","9c:9a:c0:4b:fd:20"};
 
-constexpr char MQTT_HOST[] = "192.168.1.125";
+constexpr char MQTT_HOST[] = "TrainServer"/*"192.168.1.125"*/;
 constexpr uint16_t MQTT_PORT = 1883;
 constexpr char* MQTT_LOCO_ID[3] = {"Train1", "Train2", "Train3"};
 constexpr char MQTT_COMMAND_TOPIC[] = "rocrail/service/command";
@@ -423,7 +423,16 @@ void ConnectTrains()
             continue;
         }
 
-        trains[i]->connectToLEGOHub(MacAddresses[i]);
+        if(!trains[i]->connectToLEGOHub(MacAddresses[i]))
+        {
+            Serial.printf("Could not connect, removing train %d", i);
+            delete trains[i];
+            trains[i] = nullptr;
+        }
+        else
+        {
+            Serial.printf("Train %d connected", i);
+        }
     }
 
 }
@@ -460,6 +469,7 @@ void InitWifi()
     }
 
 }
+
 
 String getMqttAttribute(const String& xml, const char* name)
 {
@@ -528,8 +538,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length)
             continue;
         }
 
-        Serial.printf("Rocrail: loco=%s speed=%d -> power %d%%\n",
-                      locoID.c_str(), speedText.toInt(), speed);
+        Serial.printf("Rocrail: loco=%s speed=%d -> power %d%%\n", locoID.c_str(), speedText.toInt(), speed);
         if (speed == 0)
         {
             train->smoothStop();
@@ -595,6 +604,7 @@ void serviceMqtt()
     }
     wasMqttConnected = true;
 }
+
 
 void setup()
 {
@@ -896,11 +906,8 @@ void HandleCommands()
     }
 }
 
-void loop()
+void HandleSensor()
 {
-    serviceMqtt();
-    HandleCommands();
-
     if (SENSOR_CONNECTED && millis() - lastDistanceMeasurement >= DISTANCE_INTERVAL)
     {
         lastDistanceMeasurement = millis();
@@ -919,6 +926,13 @@ void loop()
             }
         }
     }
+}
+
+void loop()
+{
+    serviceMqtt();
+    HandleCommands();
+    HandleSensor();
 
     for (size_t i = 0; i < trainAmount; ++i)
     {
