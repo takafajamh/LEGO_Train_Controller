@@ -1,6 +1,9 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WebServer.h>
+#include <uri/UriBraces.h>
+#include <ESPmDNS.h>
 #include <PubSubClient.h>
 #include "wifi_secrets.h"
 #include <BLEDevice.h>
@@ -30,8 +33,13 @@ constexpr bool MQTT_COMMANDS_ENABLED = true;
 
 WiFiClient mqttWifiClient;
 PubSubClient mqtt(mqttWifiClient);
+WebServer commandServer(80);
 unsigned long lastMqttTry = 0;
 bool wasMqttConnected = false;
+
+int MQTT_Fails = 0;
+constexpr bool NoSerialWait = true;
+constexpr int MQTT_Fails_max = 10;
 
 //for tests 
 unsigned long lastDistanceMeasurement = 0;
@@ -385,7 +393,11 @@ void InitSerial()
 {
     Serial.begin(115200);
     unsigned long serialWaitStart = millis();
-    while (!Serial && millis() - serialWaitStart < 5000)
+
+    if(NoSerialWait)
+        return;
+
+    while (!Serial && millis() - serialWaitStart < 3000)
     {
         delay(10);
     }
@@ -448,6 +460,7 @@ void InitWifi()
     {
         Serial.println(WiFi.SSID(i));
     }
+    WiFi.setHostname("trains");
     WiFi.begin(ssid, password);
 
     
@@ -462,6 +475,14 @@ void InitWifi()
         Serial.println("WiFi connected!");
         Serial.print("IP address: ");
         Serial.println(WiFi.localIP());
+        if (!MDNS.begin("trains"))
+        {
+            Serial.println("Failed to start mDNS!");
+        }
+        else
+        {
+            Serial.println("mDNS hostname: trains.local");
+        }
     }
     else
     {
@@ -469,6 +490,8 @@ void InitWifi()
     }
 
 }
+
+void HandleHttpCommand();
 
 
 String getMqttAttribute(const String& xml, const char* name)
@@ -553,9 +576,13 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length)
 
 void serviceMqtt()
 {
+    if(MQTT_Fails >= MQTT_Fails_max)
+        return;
+
     if (mqtt.connected())
     {
         mqtt.loop();
+        MQTT_Fails = 0;
         return;
     }
 
@@ -590,6 +617,7 @@ void serviceMqtt()
     if (!mqtt.connect(clientID.c_str()))
     {
         Serial.printf("failed, rc=%d\n", mqtt.state());
+        MQTT_Fails++;
         return;
     }
 
@@ -615,6 +643,14 @@ void setup()
     ConnectTrains();
 
     InitWifi();
+
+    commandServer.on("/", HTTP_GET, []()
+    {
+        commandServer.send(200, "text/plain", "Use /command/<URL-encoded command>, e.g. /command/STOP");
+    });
+    commandServer.on(UriBraces("/command/{}"), HTTP_GET, HandleHttpCommand);
+    commandServer.begin();
+    Serial.println("HTTP command server listening on port 80");
 
     mqtt.setServer(MQTT_HOST, MQTT_PORT);
     if (!mqtt.setBufferSize(4096))
@@ -791,14 +827,9 @@ bool parseBoundedValue(const String& text, int maximum, int& value)
     return true;
 }
 
-void HandleCommands()
+void ExecuteCommand(const String& input)
 {
-    if (Serial.available() <= 0)
-    {
-        return;
-    }
-
-    ParsedCommand command = parseCommand(Serial.readStringUntil('\n'));
+    ParsedCommand command = parseCommand(input);
     if (command.core.length() == 0)
     {
         return;
@@ -906,6 +937,30 @@ void HandleCommands()
     }
 }
 
+void HandleHttpCommand()
+{
+    String command = commandServer.pathArg(0);
+    command.replace("%20", " ");
+    if (command.length() == 0)
+    {
+        commandServer.send(400, "text/plain", "Command is required");
+        return;
+    }
+
+    ExecuteCommand(command);
+    commandServer.send(202, "text/plain", "Command dispatched; check the serial monitor for command output.");
+}
+
+void HandleCommands()
+{
+    if (Serial.available() <= 0)
+    {
+        return;
+    }
+
+    ExecuteCommand(Serial.readStringUntil('\n'));
+}
+
 void HandleSensor()
 {
     if (SENSOR_CONNECTED && millis() - lastDistanceMeasurement >= DISTANCE_INTERVAL)
@@ -932,6 +987,7 @@ void loop()
 {
     serviceMqtt();
     HandleCommands();
+    commandServer.handleClient();
     HandleSensor();
 
     for (size_t i = 0; i < trainAmount; ++i)
